@@ -1,188 +1,74 @@
-# Proof-of-Life Vault — a Rotating Dead Man's Switch for Reactive Omni
+Proof-of-Life Vault
+A dead man's switch for your crypto. Arm it once. Prove you're alive with a challenge thatchanges every time. If you ever go silent, the vault recovers itself — across chains — and yourfunds reach the person you chose.
 
-**Track: "Set It and Forget It" — Reactive Omni Buildathon (Reactive Network × DoraHacks)**
+SolidityFoundryReactive OmniLicenseUI
 
-A vault you configure **once** and never touch again — unless you're alive. The owner deposits
-ETH/ERC20 tokens and periodically proves life by satisfying a challenge that **rotates on every
-proof** (`Poke → DustMemo → Secret → Poke …`). When the owner goes silent past the timeout, the
-switch flips **by itself**: keepers, strangers, and — most importantly — **Reactive Omni
-callbacks** can all trigger recovery, and funds flow exclusively to the pre-committed recovery
-address.
+How it works ·Run it yourself ·Business model ·Security
 
-> Why this fits "Set It and Forget It" (the track brief: *a tool you'd actually keep running ·
-> a clear personal purpose · a creative take on event-driven logic*):
-> - **Actually keep running:** the reactive contract watches the vault 24/7 on-chain; no one has
->   to be online for the switch to work.
-> - **Clear personal purpose:** inheritance / emergency backup for your crypto — the canonical
->   "what if I disappear" problem.
-> - **Creative event-driven logic:** proof-of-life isn't a static button press; it's a rotating
->   challenge. The vault emits *alarm* (`RecoveryStarted`) and *all-clear* (`ProofSubmitted`)
->   events that a reactive contract turns into cross-chain actions — in **both directions**.
+The problem
+If you hold crypto and something happens to you — accident, kidnapping, just losing your keys —your funds are gone forever. Most "solutions" are either a trusted friend (they can steal), acustodian (they can fail), or a static timer you must remember to reset by hand forever.
 
----
+What I built
+A self-contained inheritance system: a vault contract, a cross-chain automation layer, a keeperbot, and a one-file web app.
 
-## 1. Architecture
+Rotating proof-of-life. Staying "alive" isn't clicking the same button forever. Everysuccessful proof rotates the challenge to the next one in a cycle of three:
+Challenge	What you do	Anti-abuse
+Poke	one free call	—
+DustMemo	send the exact dust amount with a 32-byte memo	memo is epoch-bound — captured memos can't be replayed
+Secret	reveal a pre-image committed at setup	keccak256(secret) was stored before you could be coerced
+Two recovery variants (choose at deploy):
+Variant 1 — PhasedUnlock	Variant 2 — GraceFullTransfer
+After timeout	25% released immediately, then a linear ramp to 100% over the configured period	nothing moves during a grace window, then one call sweeps 100%
+Good for	spreading out a large estate	simple, fast settlement
+It saves itself. The vault's alarm event (RecoveryStarted) and all-clear event(ProofSubmitted) are watched by a Reactive Omni contract that delivers cross-chaincallbacks — an alarm propagates to a mirror vault on another chain, so the switch stillflips even if every server of mine is offline.
+False-alarm friendly. If the owner resurfaces mid-recovery, one valid proof cancels it(RecoveryCancelled) and re-arms the switch. Funds already released stay released; the rest stays.
+Permissionless by design, safe by construction. Anyone can trigger recovery — a keeper, astranger, a callback. It doesn't matter, because funds can only ever move to thepre-configured recovery address. There is nothing to grief and nothing to steal.
+How it works
+     ORIGIN CHAIN (e.g. Sepolia)              REACTIVE OMNI CHAIN                 DESTINATION CHAIN (e.g. Base Sepolia)┌────────────────────────────┐      ┌──────────────────────────┐      ┌─────────────────────────────────┐│ ProofOfLifeVault           │      │ ProofOfLifeReactive      │      │ RecoveryCallbackReceiver        ││                            │ log  │                          │ cb   │                                 ││ deposits (ETH / ERC20)     │──────▶  subscribed topic0:     │──────▶  onRecoveryStarted()             ││ rotating challenges        │      │  · RecoveryStarted (alarm)│      │   → records alarm               ││ submitProof() → rotation   │      │  · ProofSubmitted (clear) │      │   → cranks the mirror vault     ││ timeout → startRecovery()  │      │                          │      │  onLifeConfirmed()              ││ reactiveStartRecovery() ◀──┼──────┤  react(LogRecord)        │      │   → records latest proof-of-life││    (callback entry point)  │      │  → requestCallbackV_1_0()│      │                                 │└────────────────────────────┘      └──────────────────────────┘      └─────────────────────────────────┘      also watched by: keeper/keeper.mjs (recovery crank + optional demo auto-proof)      human interface: ui/index.html (single-file dApp — no build step)
+Happy path: deploy → deposit → prove life on schedule (the UI shows the countdown, computesthe memo for you, and tells you exactly what the current challenge wants). Each proof resets thetimer and rotates the challenge.
 
-```
-        ORIGIN CHAIN (e.g. Sepolia)                REACTIVE OMNI CHAIN                 DESTINATION CHAIN (e.g. Base Sepolia)
-┌─────────────────────────────────┐      ┌─────────────────────────────┐      ┌────────────────────────────────────┐
-│  ProofOfLifeVault               │      │  ProofOfLifeReactive        │      │  RecoveryCallbackReceiver          │
-│                                 │      │                             │      │                                    │
-│  deposits (ETH/ERC20)           │ log  │  subscribed topic0:         │ cb   │  onRecoveryStarted()               │
-│  rotating challenges            │──────▶  · RecoveryStarted (alarm) │──────▶   → records alarm                   │
-│  submitProof() → rotation       │      │  · ProofSubmitted (clear)   │      │   → cranks mirrorVault             │
-│  timeout → startRecovery()      │      │                             │      │  onLifeConfirmed()                 │
-│  reactiveStartRecovery() ◀──────┼──────┤  react(LogRecord) decodes   │      │   → records latest proof-of-life   │
-│      (callback entry point)     │      │  → requestCallbackV_1_0()   │      │                                    │
-└─────────────────────────────────┘      └─────────────────────────────┘      └────────────────────────────────────┘
-        also watched by: keeper/keeper.mjs (recovery crank + optional auto-proof)
-        human interface: ui/index.html (single-file dApp)
-```
+Failure path: silence past timeoutPeriod → isExpired() → anyone fires startRecovery()(keeper / stranger / Reactive callback) → the armed variant releases funds in slices →executeRecovery(asset) cranks each release to the recovery address → vault closes when drained.
 
-- **Reactive Omni interfaces** are mirrored from the official docs (`src/reactive/ReactiveOmniBase.sol`):
-  system contract `0x8888888888888888888888888888888888888888`, `subscribe(chainId, contract, topic0..3)`,
-  `requestCallbackV_1_0(CallbackConfiguration_V_1_0)`, `react(LogRecord)` with `onlySystem`.
-- Subscribed events (signatures are load-bearing — topic0 hashing):
-  - `RecoveryStarted(uint8,uint64,address)` → **alarm**
-  - `ProofSubmitted(address,uint8,uint256)` → **all-clear**
+Run it yourself
+Everything is self-hostable and free — no fee, no account, no permission.
 
-## 2. The two failure variants (fault-path design)
+git clone https://github.com/Olajide00/proof-of-life-vault.gitcd proof-of-life-vault# 1 — deploy the vault (origin chain, e.g. Sepolia)export PRIVATE_KEY=0x... RECOVERY_ADDRESS=0xHeir TIMEOUT_SECONDS=86400export RECOVERY_MODE=1 MODE_DURATION=259200    # variant 2, 3-day grace windowexport SECRET="a memorable secret" DUST_AMOUNT_ETH=0.0001forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify# 2 — deploy the reactive watcher (Reactive Omni chain) — see README history / §Reactive belowforge script script/DeployReactive.s.sol --rpc-url $REACTIVE_OMNI_RPC --broadcast# 3 — deploy the callback receiver (destination chain)forge script script/DeployReceiver.s.sol --rpc-url $DEST_RPC --broadcast
+Then open ui/index.html in a browser (ethers loads from CDN, no build step), connect MetaMask,paste your vault address, and manage everything from there: deposits, configuration, one-clickproofs, live countdown, recovery.
 
-| | Variant 1 — `PhasedUnlock` | Variant 2 — `GraceFullTransfer` |
-|---|---|---|
-| Trigger | timeout crossed → `startRecovery()` (permissionless) | same |
-| Behavior | **25% released immediately**, then linearly to **100%** over `modeDuration` | **grace window** (`modeDuration`) where nothing moves, then one call sweeps **100%** |
-| Use case | long inheritance tail, adversary pressure spreads out | instant estate settlement, simpler for executors |
-| Cancel | a valid proof cancels recovery at any time (released funds stay released) | same |
+To run the keeper bot:
 
-Both variants are one `RecoveryMode` enum on the same contract — deploy-time selectable,
-owner-changeable via `configure()`.
+cd keeper && cp .env.example .env   # fill in RPC_URL, VAULT_ADDRESS, PRIVATE_KEYnpm i && node keeper.mjs            # DRY_RUN=1 by default: it only observes and logs
+Cross-chain wiring (reactive contracts + callback sender verification) is documented insrc/reactive/ — start with ProofOfLifeReactive.sol.
 
-## 3. User flow (happy path)
+Demo & deployed instances
+Item	Value
+Demo video	YOUR_VIDEO_URL_HERE
+Vault (Sepolia)	0x_YOUR_VAULT_ADDRESS
+Reactive watcher (Reactive Omni)	0x_YOUR_REACTIVE_ADDRESS
+Callback receiver (Base Sepolia)	0x_YOUR_RECEIVER_ADDRESS
+Example recovery tx	0x_YOUR_TX_HASH
+Screenshots
+Live countdown & challenge	Recovery in progress
+Vault UI screenshot	Recovery screenshot
+(drop two screenshots of the running UI into a docs/ folder with those names — 30 seconds with Win+Shift+S)
 
-1. **Deploy** the vault with: recovery address, timeout, variant + duration, optional secret
-   (only `keccak256(secret)` goes on-chain), dust amount.
-2. **Deposit** ETH and/or ERC20 tokens (UI: Deposit card).
-3. **Stay alive**, roughly once per interval, via the UI Proof card:
-   - `Poke` → one click (`submitProof("")`).
-   - `DustMemo` → one click: sends exactly `dustAmount` wei with the current 32-byte epoch-bound
-     memo (`keccak256(abi.encodePacked("PoL", vault, epoch))`). Captured memos can't be replayed
-     — the epoch changes every rotation, and the dust is accounted as a deposit.
-   - `Secret` → paste the pre-image; the contract checks `keccak256(proof) == secretHash`
-     (commit-reveal; calldata is public, so production users should relay privately —
-     the DustMemo challenge is the epoch-bound, replay-safe one).
-4. Each proof: resets `lastProofTimestamp`, **rotates** the challenge, bumps the epoch, emits
-   `ProofSubmitted` + `ChallengeRotated` (the reactive contract relays "all clear" cross-chain).
+Business model
+The repo is free and open (MIT). Two ways it monetizes:
 
-**Failure (timeout) flow**
+Fee-on-recovery (built in). Deploy the vault with FEE_TREASURY + FEE_BPS (capped at2% on-chain) and a small share of every recovery release is routed to the treasury — immutable,transparent, paid only when the product delivers. Self-hosted deployments set the fee to zero.
+export FEE_TREASURY=0xYourTreasury FEE_BPS=50     # 0.5%forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast# then hand ownership to the customer: vault.transferOwnership(customer)
+The fee is baked in at deploy time, so a provider can sell "managed vault deployments" whilethe customer keeps full control of their own recovery address, timeout, and challenges.
+Keeper-as-a-service. The keeper bot is the hard part of every dead man's switch (whowatches, 24/7, reliably?). Offer managed watching + recovery cranking as a subscription.
+Security status
+Reentrancy-guarded, owner pause as a full-freeze circuit breaker, timestamp-based timers(robust on fast-block chains), every state change emits an event, permissionless functions aresafe because funds only move to the configured recovery address.
+Honest disclosure: this code is unaudited and deployed on testnets so far. Do not put realsavings in it before an independent audit. Known MVP trade-offs (plaintext secret visibility incalldata, unbounded asset list, direct token transfers bypassing accounting) are documented inthe contract comments and src/ProofOfLifeVault.sol Security section.
+Roadmap
+ Testnet demo end-to-end (origin event → reactive → cross-chain callback)
+ Independent security review
+ Gasless proof relay (owner signs, relayer submits)
+ Mobile-friendly UI + PWA
+ More destination chains for callbacks
+License
+MIT — see LICENSE. Managed deployments and commercial support available:adejobiolajide00@gmail.com (open an issue or reach me at the handle below).
 
-1. Silence past `lastProofTimestamp + timeoutPeriod` → `isExpired() == true`.
-2. Recovery starts — any of: keeper bot (`keeper/keeper.mjs`), any stranger, or the **Reactive
-   Omni callback** hitting `reactiveStartRecovery()` (gated to the registered callback executor).
-   Emits `ThresholdCrossed` + `RecoveryStarted` → reactive contract fires the cross-chain alarm.
-3. Funds unlock per the armed **variant** (25%→ramp, or grace→sweep) and `executeRecovery(asset)`
-   moves each unlocked slice to `recoveryAddress` — permissionless crank, safe because the
-   recipient is immutable-by-config and never the caller.
-4. Plot twist: if the owner resurfaces during recovery, one valid proof **cancels** recovery
-   (`RecoveryCancelled`) and re-arms the switch.
-
-## 4. Repo layout
-
-```
-src/ProofOfLifeVault.sol             main contract (all Reactive integration points marked @reactive)
-src/reactive/ReactiveOmniBase.sol    mirrored Reactive Omni interfaces (docs.reactive.network)
-src/reactive/ProofOfLifeReactive.sol reactive contract: event → react → callback
-src/reactive/RecoveryCallbackReceiver.sol  destination-chain landing pad (+ mirror-vault propagation)
-script/Deploy.s.sol                  deploy #1 — vault on the origin chain
-script/DeployReactive.s.sol          deploy #2 — reactive contract on the Reactive Omni chain
-script/DeployReceiver.s.sol          deploy #3 — callback receiver on the destination chain
-keeper/keeper.mjs                    off-chain keeper: recovery crank + optional auto-proof (demo)
-ui/index.html                        single-file dApp (MetaMask, deposit/config/proof/recovery/events)
-```
-
-## 5. Deploy (Foundry)
-
-```bash
-# 1 — vault on the origin chain
-export PRIVATE_KEY=0x... RECOVERY_ADDRESS=0xInheritor TIMEOUT_SECONDS=86400
-export RECOVERY_MODE=1                 # 0=PhasedUnlock, 1=GraceFullTransfer
-export MODE_DURATION=259200            # 3 days ramp / grace
-export SECRET="my long neck of the woods"
-export DUST_AMOUNT_ETH=0.0001
-forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify
-
-# 2 — reactive contract on the Reactive Omni chain
-export ORIGIN_CHAIN_ID=11155111 ORIGIN_VAULT=0xVault
-export DESTINATION_CHAIN_ID=84532 DESTINATION_RECEIVER=0xReceiver
-forge script script/DeployReactive.s.sol --rpc-url $REACTIVE_OMNI_RPC --broadcast
-# then fund the reactive contract with REACT for callback execution costs
-
-# 3 — receiver on the destination chain (unguarded first; see §6)
-forge script script/DeployReceiver.s.sol --rpc-url $DEST_RPC --broadcast
-```
-
-Hardhat users: the three deployments are plain constructor calls — the same sequence works.
-
-## 6. Reactive Omni wiring — verify the callback sender
-
-Reactive Omni executes callback transactions from a dedicated executor address **per destination
-chain**. Don't trust, verify:
-
-1. Deploy `RecoveryCallbackReceiver` with `CALLBACK_SENDER=0x0` (unguarded observer mode).
-2. Trigger one subscribed event (e.g. submit a proof on the origin vault).
-3. Watch the destination chain for the callback tx (`onLifeConfirmed`); read its `from`.
-4. Lock it in: `receiver.setCallbackSender(<from>)` and on the vault
-   `vault.setReactiveCallbackSender(<executor for the ORIGIN chain>)` — the second one enables
-   fully-autonomous `reactiveStartRecovery()` (no keeper required to flip the switch).
-
-Demo evidence for judges = the full loop on-chain: origin event hash → reactive `react()` tx →
-destination callback tx.
-
-## 7. Keeper
-
-```bash
-cd keeper
-cp .env.example .env       # fill RPC_URL, VAULT_ADDRESS, PRIVATE_KEY
-npm i
-node keeper.mjs            # DRY_RUN=1 default: observe & log only
-DRY_RUN=0 node keeper.mjs  # armed: fires startRecovery + cranks executeRecovery
-node keeper.mjs --once     # cron/systemd single-shot mode
-```
-
-- **Recovery crank (default):** starts recovery at timeout + `FIRE_DELAY_SECONDS`, releases each
-  newly unlocked slice (works with both variants).
-- **AUTO_PROOF=1 (demo only):** answers the current challenge automatically — use this to film
-  the rotation (Poke → DustMemo → Secret) without hand-crafting proofs. Obviously this defeats
-  the dead-man's-switch purpose in production; that's why it defaults off.
-- The keeper wallet holds **no vault privileges** — it only pays gas; all actions are
-  permissionless by design.
-
-## 8. UI
-
-Open `ui/index.html` in a browser (no build step — ethers v6 loads from CDN), connect MetaMask,
-paste the vault address, Load. You get: live countdown + progress bar, state badges, the current
-challenge with one-click proof actions (memo is computed for you), deposits, owner configuration,
-recovery controls with per-asset releasable amounts, and a live event feed.
-
-## 9. Security notes & honest MVP caveats
-
-- Permissionless `startRecovery`/`executeRecovery` is safe: **funds only move to the configured
-  recovery address**, never to the triggerer (no griefing possible pre-expiry, no profit possible post-expiry).
-- Challenge params are pre-committed (secret hash, dust amount) → rotation is deterministic with
-  zero owner action; a stolen memo or an old secret fails the current epoch.
-- Owner `pause()` is a deliberate **full freeze** including recovery (bug circuit-breaker; funds
-  lock while paused). Timers use `block.timestamp` per the buildathon ground rules for fast blocks.
-- MVP caveats (documented, not hidden): recoveryAddress compromise is the classic DMS risk (use a
-  cold wallet you can actually recover); `_assets` list is unbounded only by distinct deposits
-  (keep the token set small); direct "donation" transfers of tokens bypass accounting — deposit
-  via `depositErc20`; challenge answers are shareable, so a trusted relayer can submit for you
-  (that's a feature for the Reactive path, a trust assumption for manual relay).
-
-## 10. Submission checklist (deadline 5 Dec, 20:00 UTC)
-
-- [ ] Public GitHub repo (this folder pushed as-is)
-- [ ] Deployed addresses: vault (origin), reactive contract (Reactive Omni), receiver (destination)
-- [ ] 3+ tx hashes showing the loop: origin event → react() → destination callback
-- [ ] Demo video < 3 min: configure → proofs & rotation → let it expire → keeper/Reactive fires →
-      funds released → (bonus) mirror vault on the destination chain starts recovery too
-- [ ] DoraHacks project page with the above
+Built by @Olajide00 — feedback and PRs welcome.
