@@ -1,0 +1,15 @@
+{
+  "name": "proof-of-life-keeper",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Keeper bot for the Rotating Proof-of-Life Dead Man's Switch Vault",
+  "scripts": {
+    "start": "node keeper.mjs",
+    "once": "node keeper.mjs --once"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "ethers": "^6.13.4"
+  }
+}

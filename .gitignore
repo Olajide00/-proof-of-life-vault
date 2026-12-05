@@ -1,0 +1,21 @@
+# secrets & local env — never commit real keys
+.env
+*.env
+!.env.example
+
+# build artifacts
+out/
+cache/
+broadcast/
+artifacts/
+typechain/
+node_modules/
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# editor
+.vscode/
+.idea/
+*.swp

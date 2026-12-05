@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Proof-of-Life Vault — Set It and Forget It</title>
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0b0f14; --panel: #121821; --panel2: #0f141c; --line: #1e2836;
+    --text: #e6edf3; --dim: #8b98a9; --accent: #4ee1a0; --accent2: #58a6ff;
+    --warn: #f0b429; --danger: #f26d6d; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  header { display: flex; align-items: center; gap: 14px; padding: 16px 22px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: rgba(11,15,20,.92); backdrop-filter: blur(6px); z-index: 5; }
+  header h1 { font-size: 17px; margin: 0; letter-spacing: .3px; }
+  header h1 span { color: var(--accent); }
+  .spacer { flex: 1; }
+  .badge { font: 11px var(--mono); padding: 3px 9px; border-radius: 20px; border: 1px solid var(--line); color: var(--dim); }
+  .badge.armed { color: var(--accent); border-color: var(--accent); }
+  .badge.expired { color: var(--danger); border-color: var(--danger); }
+  .badge.recovering { color: var(--warn); border-color: var(--warn); }
+  .badge.finished { color: var(--accent2); border-color: var(--accent2); }
+  .badge.paused { color: var(--danger); border-color: var(--danger); }
+  main { max-width: 980px; margin: 22px auto; padding: 0 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; grid-column: span 2; }
+  .card.half { grid-column: span 1; }
+  .card h2 { margin: 0 0 4px; font-size: 14px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--dim); }
+  .sub { color: var(--dim); font-size: 13px; margin: 2px 0 12px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  input, select { background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 9px 12px; font: 14px var(--mono); outline: none; min-width: 0; flex: 1; }
+  input:focus, select:focus { border-color: var(--accent2); }
+  button { background: var(--accent); color: #06281a; border: none; border-radius: 8px; padding: 9px 16px; font-weight: 700; font-size: 14px; cursor: pointer; }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.ghost { background: transparent; color: var(--accent2); border: 1px solid var(--accent2); }
+  button.danger { background: var(--danger); color: #2b0808; }
+  button.warn { background: var(--warn); color: #2b1c00; }
+  .kv { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
+  .kv:last-child { border-bottom: none; }
+  .kv .k { color: var(--dim); }
+  .kv .v { font-family: var(--mono); font-size: 13px; text-align: right; word-break: break-all; }
+  .mono { font-family: var(--mono); font-size: 13px; }
+  .countdown { font: 700 44px var(--mono); color: var(--accent); margin: 6px 0; letter-spacing: 1px; }
+  .countdown.hot { color: var(--danger); }
+  .bar { height: 10px; border-radius: 6px; background: var(--panel2); overflow: hidden; border: 1px solid var(--line); }
+  .bar > div { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width .6s; }
+  .callout { border-left: 3px solid var(--accent2); background: var(--panel2); padding: 10px 12px; border-radius: 0 8px 8px 0; font-size: 13px; color: var(--dim); margin: 10px 0; }
+  .callout.warn { border-color: var(--warn); }
+  .callout.danger { border-color: var(--danger); }
+  #events { max-height: 320px; overflow: auto; }
+  .ev { padding: 8px 0; border-bottom: 1px dashed var(--line); font-size: 13px; }
+  .ev .n { font-family: var(--mono); color: var(--accent2); }
+  .ev .d { color: var(--dim); font-size: 12px; }
+  .toast { position: fixed; bottom: 18px; right: 18px; background: var(--panel); border: 1px solid var(--accent); color: var(--text); border-radius: 10px; padding: 12px 16px; max-width: 420px; font-size: 13px; font-family: var(--mono); display: none; z-index: 9; }
+  .toast.err { border-color: var(--danger); }
+  .hidden { display: none; }
+  a { color: var(--accent2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>⏻ Proof-of-Life <span>Vault</span></h1>
+  <span class="badge" id="netBadge">not connected</span>
+  <span class="badge" id="roleBadge"></span>
+  <div class="spacer"></div>
+  <input id="vaultAddr" placeholder="Vault address 0x…" style="max-width:420px" />
+  <button id="loadBtn" class="ghost">Load</button>
+  <button id="connectBtn">Connect Wallet</button>
+</header>
+
+<main>
+  <!-- STATUS -->
+  <section class="card">
+    <h2>Vault status</h2>
+    <div class="sub">Rotating challenge · deadline-driven · fully on-chain</div>
+    <div class="countdown" id="countdown">— — —</div>
+    <div class="bar"><div id="bar" style="width:0%"></div></div>
+    <div class="row" id="badges" style="margin-top:10px"></div>
+    <div class="kv"><span class="k">Last proof at</span><span class="v" id="lastProof">—</span></div>
+    <div class="kv"><span class="k">Timeout period</span><span class="v" id="timeoutV">—</span></div>
+    <div class="kv"><span class="k">Current challenge</span><span class="v" id="challengeV">—</span></div>
+    <div class="kv"><span class="k">Challenge epoch</span><span class="v" id="epochV">—</span></div>
+    <div class="kv"><span class="k">Recovery mode</span><span class="v" id="modeV">—</span></div>
+    <div class="kv"><span class="k">Recovery address</span><span class="v" id="recV">—</span></div>
+    <div class="kv"><span class="k">Your balance</span><span class="v" id="meV">—</span></div>
+  </section>
+
+  <!-- PROOF -->
+  <section class="card half">
+    <h2>Submit proof of life</h2>
+    <div class="sub">Answer the CURRENT challenge to reset the timer and rotate to the next one.</div>
+    <div id="proofArea"></div>
+    <div class="callout">If recovery already started, a valid proof <b>cancels</b> it — released funds stay released, the rest stays yours.</div>
+  </section>
+
+  <!-- DEPOSIT -->
+  <section class="card half">
+    <h2>Deposit</h2>
+    <div class="sub">Fund the vault with ETH or any ERC20 (approve first).</div>
+    <div class="row"><input id="ethAmount" placeholder="ETH amount, e.g. 0.1" /><button id="depositEthBtn">Deposit ETH</button></div>
+    <div class="row"><input id="erc20Addr" placeholder="ERC20 token address" /><input id="erc20Amount" placeholder="Token amount" /></div>
+    <div class="row"><button id="approveBtn" class="ghost">1 · Approve</button><button id="depositErc20Btn">2 · Deposit token</button></div>
+    <div id="balances"></div>
+  </section>
+
+  <!-- RECOVERY -->
+  <section class="card half">
+    <h2>Failure / recovery</h2>
+    <div class="sub">When the timer hits zero, anyone (keeper, Reactive callback, stranger) can trigger recovery. Funds only ever move to the recovery address.</div>
+    <div id="recoveryArea"></div>
+  </section>
+
+  <!-- CONFIG -->
+  <section class="card half">
+    <h2>Owner configuration</h2>
+    <div class="sub">Set once, forget forever. Zero = keep current value.</div>
+    <div class="row"><input id="cfgRecovery" placeholder="Recovery address (0 = keep)" /></div>
+    <div class="row"><input id="cfgTimeout" placeholder="Timeout seconds (0 = keep)" /></div>
+    <div class="row">
+      <select id="cfgMode" style="flex:1"><option value="0">Variant 1 · PhasedUnlock (25% → ramp)</option><option value="1">Variant 2 · GraceFullTransfer (grace → sweep)</option></select>
+      <input id="cfgDuration" placeholder="Ramp/grace seconds" style="max-width:180px" />
+    </div>
+    <div class="row"><input id="cfgSecret" placeholder="Secret pre-image (text or 0x-32bytes; empty = keep)" /></div>
+    <div class="row"><input id="cfgDust" placeholder="Dust amount ETH, e.g. 0.0001 (empty = keep)" /></div>
+    <div class="row"><button id="configureBtn">Save configuration</button></div>
+    <div class="row"><button id="pauseBtn" class="danger">Pause</button><button id="unpauseBtn" class="warn">Unpause</button></div>
+  </section>
+
+  <!-- EVENTS -->
+  <section class="card">
+    <h2>Recent vault events</h2>
+    <div class="sub">Proofs, rotations, alarms, releases — the trail Reactive Omni watches.</div>
+    <div id="events"><div class="sub">No events loaded yet.</div></div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const { BrowserProvider, Contract, formatEther, parseEther, keccak256, toUtf8Bytes, zeroPadValue, hexlify, isAddress } = ethers;
+
+const VAULT_ABI = [
+  "function status() view returns (uint64 lastProof, uint64 timeout, bool expired, uint256 secondsRemaining, bool isRecovering, bool isFinished, uint8 challenge, uint256 epoch, uint8 mode, uint64 duration, address recoveryAddr, bool isPaused)",
+  "function owner() view returns (address)",
+  "function expectedMemo() view returns (bytes32)",
+  "function dustAmount() view returns (uint256)",
+  "function recoveredFractionBps() view returns (uint256)",
+  "function assetsList() view returns (address[])",
+  "function assetState(address) view returns (uint256 accounted, uint256 swept, uint256 pending)",
+  "function depositEth() payable",
+  "function depositErc20(address asset, uint256 amount) external",
+  "function submitProof(bytes proofData) payable",
+  "function startRecovery() external",
+  "function executeRecovery(address asset) external",
+  "function configure(address,uint64,uint8,uint64,bytes32,uint256) external",
+  "function pause() external",
+  "function unpause() external",
+  "event Deposited(address indexed asset, address indexed depositor, uint256 amount)",
+  "event ProofSubmitted(address indexed prover, uint8 indexed challengeType, uint256 indexed epoch)",
+  "event ChallengeRotated(uint8 indexed newChallengeType, uint256 indexed newEpoch)",
+  "event RecoveryStarted(uint8 indexed mode, uint64 startedAt, address indexed triggeredBy)",
+  "event RecoveryFundsReleased(address indexed asset, uint256 amount, uint256 fractionBps)",
+  "event RecoveryCancelled(address indexed by, uint64 at)",
+  "event RecoveryCompleted(address indexed finishedBy)",
+  "event EmergencyPause(bool indexed paused, address indexed by)",
+];
+const ERC20_ABI = ["function approve(address spender, uint256 amount) returns (bool)", "function balanceOf(address) view returns (uint256)", "function decimals() view returns (uint8)"];
+const CHALLENGE_NAMES = ["Poke", "DustMemo", "Secret"];
+const MODE_NAMES = ["PhasedUnlock", "GraceFullTransfer"];
+const NATIVE = ethers.ZeroAddress;
+
+let provider, signer, me, vault, state = null, blockNow = 0, ticker = null;
+
+const $ = (id) => document.getElementById(id);
+function toast(msg, isErr = false, ms = 6000) {
+  const t = $("toast"); t.textContent = msg; t.className = isErr ? "toast err" : "toast"; t.style.display = "block";
+  clearTimeout(t._h); t._h = setTimeout(() => (t.style.display = "none"), ms);
+}
+const short = (a) => a && a.startsWith("0x") ? a.slice(0, 6) + "…" + a.slice(-4) : String(a ?? "—");
+function secretBytes(str) {
+  if (/^0x[0-9a-fA-F]{64}$/.test(str)) return str;
+  const b = toUtf8Bytes(str);
+  if (b.length > 32) throw new Error("Secret must fit in 32 bytes (or pass 0x + 64 hex chars)");
+  const out = new Uint8Array(32); out.set(b);
+  return hexlify(out);
+}
+
+async function connect() {
+  if (!window.ethereum) return toast("Install MetaMask (or any EIP-1193 wallet).", true);
+  provider = new BrowserProvider(window.ethereum);
+  await provider.send("eth_requestAccounts", []);
+  signer = await provider.getSigner();
+  me = await signer.getAddress();
+  const net = await provider.getNetwork();
+  $("netBadge").textContent = `chain ${net.chainId} · ${short(me)}`;
+  $("connectBtn").textContent = "Connected";
+  const saved = localStorage.getItem("polVault");
+  if (saved && !$("vaultAddr").value) $("vaultAddr").value = saved;
+  if ($("vaultAddr").value) loadVault();
+}
+
+async function loadVault() {
+  const addr = $("vaultAddr").value.trim();
+  if (!isAddress(addr)) return toast("Invalid vault address.", true);
+  if (!signer) return toast("Connect the wallet first.", true);
+  localStorage.setItem("polVault", addr);
+  vault = new Contract(addr, VAULT_ABI, signer);
+  const owner = await vault.owner();
+  $("roleBadge").textContent = owner.toLowerCase() === me.toLowerCase() ? "OWNER" : "READ/WRITE";
+  $("roleBadge").className = "badge " + (owner.toLowerCase() === me.toLowerCase() ? "armed" : "");
+  await refresh(true);
+  if (ticker) clearInterval(ticker);
+  ticker = setInterval(() => refresh(false), 10000);
+}
+
+async function refresh(renderEvents) {
+  if (!vault) return;
+  try {
+    const blk = await provider.getBlock("latest");
+    blockNow = Number(blk.timestamp);
+    state = await vault.status();
+    render();
+    if (renderEvents) loadEvents();
+  } catch (e) { toast("Load failed: " + (e.message || e), true); }
+}
+
+function render() {
+  const s = state;
+  const deadline = Number(s.lastProof) + Number(s.timeout);
+  const remaining = Math.max(0, deadline - blockNow);
+  const total = Number(s.timeout) || 1;
+  const cd = $("countdown");
+  cd.textContent = s.isFinished ? "FINISHED" : s.isRecovering ? "RECOVERING" :
+    s.expired ? "EXPIRED" :
+    `${Math.floor(remaining / 86400)}d ${String(Math.floor((remaining % 86400) / 3600)).padStart(2, "0")}:${String(Math.floor((remaining % 3600) / 60)).padStart(2, "0")}:${String(remaining % 60).padStart(2, "0")}`;
+  cd.className = "countdown" + (s.expired || remaining < total * 0.1 ? " hot" : "");
+  $("bar").style.width = Math.min(100, (remaining / total) * 100) + "%";
+
+  const b = [];
+  if (s.isPaused) b.push(["paused", "PAUSED"]);
+  if (s.isFinished) b.push(["finished", "FINISHED"]);
+  if (s.isRecovering) b.push(["recovering", "RECOVERING"]);
+  if (s.expired && !s.isRecovering) b.push(["expired", "EXPIRED"]);
+  if (!s.expired && !s.isRecovering && !s.isFinished && !s.isPaused) b.push(["armed", "ARMED"]);
+  $("badges").innerHTML = b.map(([c, t]) => `<span class="badge ${c}">${t}</span>`).join("");
+
+  $("lastProof").textContent = new Date(Number(s.lastProof) * 1000).toLocaleString();
+  $("timeoutV").textContent = `${s.timeout} s (${(Number(s.timeout) / 86400).toFixed(2)} days)`;
+  $("challengeV").textContent = `${CHALLENGE_NAMES[Number(s.challenge)]}`;
+  $("epochV").textContent = s.epoch;
+  $("modeV").textContent = `${MODE_NAMES[Number(s.mode)]} · ${s.duration} s`;
+  $("recV").textContent = short(s.recoveryAddr);
+  renderBalances();
+  renderProof();
+  renderRecovery();
+}
+
+async function renderBalances() {
+  try {
+    const assets = await vault.assetsList();
+    let html = "";
+    for (const a of assets) {
+      const [accounted, swept, pending] = await vault.assetState(a);
+      html += `<div class="kv"><span class="k">${a === NATIVE ? "ETH" : short(a)}</span>` +
+        `<span class="v">${formatEther(accounted)} held${state.isRecovering ? ` · ${formatEther(pending)} releasable now` : ""}</span></div>`;
+    }
+    $("balances").innerHTML = html || '<div class="kv"><span class="k">Vault is empty</span><span class="v"></span></div>';
+    $("meV").textContent = `${formatEther(await provider.getBalance(me))} ETH`;
+  } catch (e) { /* ignore */ }
+}
+
+function renderProof() {
+  const area = $("proofArea");
+  const c = Number(state.challenge);
+  if (c === 0) {
+    area.innerHTML = `<div class="callout">Challenge <b>Poke</b> — the cheapest heartbeat: call <span class="mono">submitProof("")</span> with no value.</div>
+      <button id="pokeBtn">Send poke proof</button>`;
+    $("pokeBtn").onclick = () => guard(() => vault.submitProof("0x"), "Poke proof sent!");
+  } else if (c === 1) {
+    area.innerHTML = `<div class="callout">Challenge <b>DustMemo</b> — send exactly the dust amount with this epoch-bound memo (anti-replay). The dust is accounted as a deposit.</div>
+      <div class="kv"><span class="k">Dust required</span><span class="v" id="dustV">—</span></div>
+      <div class="kv"><span class="k">Memo (32 bytes)</span><span class="v" id="memoV">—</span></div>
+      <button id="memoBtn">Send dust + memo</button>`;
+    vault.dustAmount().then((d) => ($("dustV").textContent = formatEther(d) + " ETH"));
+    vault.expectedMemo().then((m) => {
+      $("memoV").textContent = m;
+      $("memoBtn").onclick = async () => {
+        const dust = await vault.dustAmount();
+        guard(() => vault.submitProof(zeroPadValue(m, 32), { value: dust }), "Dust+memo proof sent!");
+      };
+    });
+  } else {
+    area.innerHTML = `<div class="callout">Challenge <b>Secret</b> — submit the 32-byte pre-image committed at configure time (keccak256(secret) == secretHash). Calldata is public — for production submit through a private relay.</div>
+      <div class="row"><input id="secretIn" placeholder='Secret (text or 0x + 64 hex)' /></div>
+      <button id="secretBtn">Send secret proof</button>`;
+    $("secretBtn").onclick = () => { try { const s = secretBytes($("secretIn").value); guard(() => vault.submitProof(s), "Secret proof sent!"); } catch (e) { toast(e.message, true); } };
+  }
+}
+
+function renderRecovery() {
+  const area = $("recoveryArea");
+  const s = state;
+  if (s.isFinished) { area.innerHTML = `<div class="callout">Vault is fully recovered and terminal. Thank you for using the switch.</div>`; return; }
+  if (s.expired && !s.isRecovering) {
+    area.innerHTML = `<div class="callout danger">Timeout crossed. ANYONE can now start recovery — this is permissionless by design and safe: funds only move to the recovery address.</div>
+      <button id="startRecBtn" class="danger">startRecovery()</button>`;
+    $("startRecBtn").onclick = () => guard(() => vault.startRecovery(), "Recovery started — Reactive Omni is watching this event.");
+    return;
+  }
+  if (s.isRecovering) {
+    vault.recoveredFractionBps().then(async (bps) => {
+      const assets = await vault.assetsList();
+      let rows = "";
+      for (const a of assets) {
+        const [, , pending] = await vault.assetState(a);
+        rows += `<div class="kv"><span class="k">${a === NATIVE ? "ETH" : short(a)} releasable</span><span class="v">${formatEther(pending)}</span></div>`;
+      }
+      area.innerHTML = `<div class="callout warn">Variant <b>${MODE_NAMES[Number(s.mode)]}</b> running · unlocked <b>${(Number(bps) / 100).toFixed(2)}%</b>. ${Number(s.mode) === 0 ? "The fraction ramps up over time — crank it repeatedly." : "Full sweep unlocks after the grace window."}</div>
+        ${rows}<button id="execBtn">executeRecovery() for all assets</button>`;
+      $("execBtn").onclick = async () => {
+        for (const a of assets) {
+          const [, , pending] = await vault.assetState(a);
+          if (pending > 0n) await guard(() => vault.executeRecovery(a), `Released ${a === NATIVE ? "ETH" : short(a)}`);
+        }
+      };
+    });
+    return;
+  }
+  area.innerHTML = `<div class="callout">Nothing to do — the switch is armed. When the timeout crosses, <b>Reactive Omni</b> will observe the alarm event and deliver a callback here (see reactive/ contracts), keepers will crank, and recovery proceeds per the armed variant.</div>`;
+}
+
+async function guard(fn, okMsg) {
+  try { const tx = await fn(); toast("Tx sent: " + tx.hash); await tx.wait(); toast(okMsg + " ✓"); await refresh(true); }
+  catch (e) { toast((e?.shortMessage || e?.message || e).toString().slice(0, 300), true); }
+}
+
+async function loadEvents() {
+  const box = $("events");
+  try {
+    const latest = await provider.getBlockNumber();
+    const from = Math.max(0, latest - 49000);
+    const sigs = [
+      ["ProofSubmitted", "event ProofSubmitted(address indexed prover, uint8 indexed challengeType, uint256 indexed epoch)"],
+      ["ChallengeRotated", "event ChallengeRotated(uint8 indexed newChallengeType, uint256 indexed newEpoch)"],
+      ["RecoveryStarted", "event RecoveryStarted(uint8 indexed mode, uint64 startedAt, address indexed triggeredBy)"],
+      ["RecoveryFundsReleased", "event RecoveryFundsReleased(address indexed asset, uint256 amount, uint256 fractionBps)"],
+      ["RecoveryCancelled", "event RecoveryCancelled(address indexed by, uint64 at)"],
+      ["RecoveryCompleted", "event RecoveryCompleted(address indexed finishedBy)"],
+    ];
+    let all = [];
+    for (const [name, sig] of sigs) {
+      const ev = new Contract(vault.target, [sig], provider);
+      const evs = await ev.queryFilter(name, from, latest);
+      for (const e of evs) all.push({ name, args: e.args, block: e.blockNumber });
+    }
+    all.sort((a, b) => b.block - a.block);
+    box.innerHTML = all.length === 0 ? '<div class="sub">No events in the last ~49k blocks.</div>' :
+      all.slice(0, 30).map((e) => `<div class="ev"><span class="n">${e.name}</span> <span class="d">blk ${e.block} · ${JSON.stringify(describe(e.name, e.args)).slice(0, 160)}</span></div>`).join("");
+  } catch (e) {
+    box.innerHTML = `<div class="sub">Event scan failed: ${(e.message || e).toString().slice(0, 120)}</div>`;
+  }
+}
+function describe(name, a) {
+  switch (name) {
+    case "ProofSubmitted": return { prover: short(a.prover), challenge: CHALLENGE_NAMES[Number(a.challengeType)], epoch: a.epoch.toString() };
+    case "ChallengeRotated": return { next: CHALLENGE_NAMES[Number(a.newChallengeType)], epoch: a.newEpoch.toString() };
+    case "RecoveryStarted": return { mode: MODE_NAMES[Number(a.mode)], by: short(a.triggeredBy) };
+    case "RecoveryFundsReleased": return { asset: a.asset === NATIVE ? "ETH" : short(a.asset), amount: formatEther(a.amount), bps: a.fractionBps.toString() };
+    case "RecoveryCancelled": return { by: short(a.by) };
+    case "RecoveryCompleted": return { by: short(a.finishedBy) };
+    default: return {};
+  }
+}
+
+// ---- wire static buttons ------------------------------------------------
+$("connectBtn").onclick = connect;
+$("loadBtn").onclick = loadVault;
+$("vaultAddr").addEventListener("keydown", (e) => { if (e.key === "Enter") loadVault(); });
+
+$("depositEthBtn").onclick = () => {
+  const v = $("ethAmount").value.trim();
+  if (!v || isNaN(Number(v))) return toast("Enter an ETH amount.", true);
+  guard(() => vault.depositEth({ value: parseEther(v) }), "ETH deposited");
+};
+$("approveBtn").onclick = () => {
+  const t = $("erc20Addr").value.trim(), v = $("erc20Amount").value.trim();
+  if (!isAddress(t) || !Number(v)) return toast("Enter a token address and amount.", true);
+  const tok = new Contract(t, ERC20_ABI, signer);
+  guard(() => tok.approve(vault.target, parseEther(v)), "Token approved");
+};
+$("depositErc20Btn").onclick = () => {
+  const t = $("erc20Addr").value.trim(), v = $("erc20Amount").value.trim();
+  if (!isAddress(t) || !Number(v)) return toast("Enter a token address and amount.", true);
+  guard(() => vault.depositErc20(t, parseEther(v)), "Token deposited");
+};
+$("configureBtn").onclick = async () => {
+  const s = state;
+  const secretStr = $("cfgSecret").value.trim();
+  let secretHash = "0x" + "0".repeat(64); // bytes32(0) = keep
+  if (secretStr) { try { secretHash = keccak256(secretBytes(secretStr)); } catch (e) { return toast(e.message, true); } }
+  const dust = $("cfgDust").value.trim() ? parseEther($("cfgDust").value.trim()) : 0n;
+  guard(() => vault.configure(
+    $("cfgRecovery").value.trim() || ethers.ZeroAddress,
+    BigInt($("cfgTimeout").value.trim() || 0),
+    Number($("cfgMode").value),
+    BigInt($("cfgDuration").value.trim() || 0),
+    secretHash,
+    dust
+  ), "Configuration saved");
+};
+$("pauseBtn").onclick = () => guard(() => vault.pause(), "Vault paused (full freeze)");
+$("unpauseBtn").onclick = () => guard(() => vault.unpause(), "Vault unpaused");
+
+// auto-connect silently if previously authorized
+window.ethereum?.request?.({ method: "eth_accounts" }).then((accs) => { if (accs?.length) connect(); });
+</script>
+</body>
+</html>
